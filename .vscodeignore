@@ -10,4 +10,30 @@ vsc-extension-quickstart.md
 **/*.ts
 .github/**
 logs/**
-unpacked_vsix
+unpacked_vsixvsix/**
+unpacked_vsix/**
+out/test/**
+Hackhathon.md
+sample-query-output.json
+CLAUDE.md
+eslint.config.cjs
+**/*.vsix
+
+# The compiled extension loads no npm packages. Ship only the files the webviews load
+# (see src/webview/WebviewAssets.ts) plus their licenses.
+node_modules/**
+!node_modules/@vscode-elements/elements/dist/bundled.js
+!node_modules/@vscode-elements/elements/LICENSE
+!node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs
+!node_modules/markdown-it/LICENSE
+!node_modules/@vscode/codicons/dist/codicon.css
+!node_modules/@vscode/codicons/dist/codicon.ttf
+!node_modules/@vscode/codicons/LICENSE*
+
+# README screenshots: vsce rewrites README image links to the GitHub repository, so the
+# Marketplace page loads them from there. media/dist is an old, unused webview build.
+media/readme/**
+media/dist/**
+
+# Icon source (the PNG is rendered from it)
+media/*.svg

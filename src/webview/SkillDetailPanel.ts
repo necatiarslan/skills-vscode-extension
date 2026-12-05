@@ -2,19 +2,34 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { getSkillAgentLocation } from '../common/SkillLocationConfig';
+import { isPathInside } from '../common/SkillInstallPaths';
 import { logToOutput, formatDateTime } from '../common/UI';
 import { getSkillEmoji } from '../common/SkillEmoji';
-import { gitHubContentService, skillsApiService, toolInstallService } from '../services';
+import { gitHubContentService, toolInstallService } from '../services';
 import { getStorageService } from '../services/SkillsStorageService';
 import { SkillsPanel } from './SkillsPanel';
+import { escapeHtml, getAssetUris, getCsp, getLocalResourceRoots, getNonce, serializeForScript } from './WebviewAssets';
 import {
+  GitHubDirectoryResult,
+  GitHubFilePreview,
   GitHubRepoContext,
+  GitHubRepoMetadata,
   LocalDirectoryResult,
   LocalFilePreview,
   LocalRepoEntry,
   Skill,
   SkillDetailPayload
 } from '../services/types';
+
+interface RepositoryData {
+  /** False when nothing was fetched yet (installed skill opened from local data). */
+  loaded: boolean;
+  context: GitHubRepoContext;
+  metadata: GitHubRepoMetadata;
+  initialDirectory: GitHubDirectoryResult;
+  initialPreview?: GitHubFilePreview;
+  error?: string;
+}
 
 export class SkillDetailPanel {
   public static currentPanel: SkillDetailPanel | undefined;
@@ -72,7 +87,7 @@ export class SkillDetailPanel {
         enableScripts: true,
         enableForms: true,
         retainContextWhenHidden: true,
-        localResourceRoots: [vscode.Uri.joinPath(extensionUri, 'media', 'extension')]
+        localResourceRoots: getLocalResourceRoots(extensionUri)
       }
     );
 
@@ -100,12 +115,53 @@ export class SkillDetailPanel {
     const detailPayload = await this.createSkillDetailPayload(this.skill);
     const installedSkill = getStorageService().getInstalledSkill(this.currentToolName, this.skill.id);
     this.panel.webview.html = this.getHtmlContent(detailPayload, !!installedSkill);
+
+    if (!detailPayload.repoLoaded) {
+      void this.sendRepoMetadataInBackground(detailPayload.repoContext, detailPayload.skill.id);
+    }
+  }
+
+  /**
+   * Star, fork and issue counts for a panel that opened from local data. Fetched after the panel is
+   * visible; a failure is only logged, since the Repository tab reports GitHub problems when opened.
+   */
+  private async sendRepoMetadataInBackground(context: GitHubRepoContext, skillId: string): Promise<void> {
+    if (!context.owner || !context.repo) {
+      return;
+    }
+
+    try {
+      const metadata = await gitHubContentService.getRepoMetadata(context);
+      if (this.skill.id === skillId) {
+        this.postMessage({ type: 'repoMetadata', metadata });
+      }
+    } catch (error) {
+      logToOutput(`[SkillDetail] Repository stats unavailable for ${context.owner}/${context.repo}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /**
+   * First load of the Repository tab for a panel that opened from local data.
+   */
+  private async handleLoadRepository(): Promise<void> {
+    const repo = await this.loadRepositoryData(this.skill);
+    this.postMessage({
+      type: 'repository',
+      context: repo.context,
+      metadata: repo.metadata,
+      directory: repo.initialDirectory,
+      preview: repo.initialPreview || null,
+      error: repo.error || null
+    });
   }
 
   private async handleWebviewMessage(message: any) {
     logToOutput(`[SkillDetail] Message received: ${message.type}`);
 
     switch (message.type) {
+      case 'loadRepository':
+        await this.handleLoadRepository();
+        break;
       case 'loadRepoPath':
         await this.handleLoadRepoPath(message.context, message.path);
         break;
@@ -311,7 +367,7 @@ export class SkillDetailPanel {
     logToOutput(`[SkillDetail] Installing skill ${skillId} (${skillName}) to ${this.currentToolName}`);
     try {
       const installResult = await toolInstallService.installSkill(this.currentToolName, skillId, skillName, githubUrl);
-      await getStorageService().addInstalled(this.currentToolName, skillId, skillName, 'unknown', '1.0.0', installResult);
+      await getStorageService().addInstalled(this.currentToolName, skillId, skillName, 'unknown', installResult.version, installResult);
 
       const localSkillMarkdown = await this.readLocalSkillMarkdown(installResult.installPath);
       const localRootDirectory = await this.listLocalDirectory(installResult.installPath, '');
@@ -356,7 +412,7 @@ export class SkillDetailPanel {
         workspaceInstallDir
       );
 
-      await getStorageService().addInstalled(this.currentToolName, skillId, skillName, 'unknown', '1.0.0', installResult);
+      await getStorageService().addInstalled(this.currentToolName, skillId, skillName, 'unknown', installResult.version, installResult);
 
       const localSkillMarkdown = await this.readLocalSkillMarkdown(installResult.installPath);
       const localRootDirectory = await this.listLocalDirectory(installResult.installPath, '');
@@ -432,13 +488,20 @@ export class SkillDetailPanel {
         throw new Error('Skill not found in storage');
       }
 
-      // Uninstall (delete local files)
-      await toolInstallService.uninstallSkill(this.currentToolName, skillId, installed.localPath);
-      await getStorageService().removeInstalled(this.currentToolName, skillId);
-
-      // Reinstall (download new files)
-      const installResult = await toolInstallService.installSkill(this.currentToolName, skillId, skillName, githubUrl);
-      await getStorageService().addInstalled(this.currentToolName, skillId, skillName, 'unknown', '1.0.0', installResult);
+      // Reinstall in the same scope. The new files replace the old ones only after the
+      // download completes, so a failed update leaves the installed copy untouched.
+      const isWorkspaceInstall = (vscode.workspace.workspaceFolders || [])
+        .some((folder) => isPathInside(folder.uri.fsPath, installed.localPath));
+      const installResult = isWorkspaceInstall
+        ? await toolInstallService.installSkillToDirectory(
+          this.currentToolName,
+          skillId,
+          skillName,
+          githubUrl,
+          path.dirname(installed.localPath)
+        )
+        : await toolInstallService.installSkill(this.currentToolName, skillId, skillName, githubUrl);
+      await getStorageService().addInstalled(this.currentToolName, skillId, skillName, 'unknown', installResult.version, installResult);
 
       const localSkillMarkdown = await this.readLocalSkillMarkdown(installResult.installPath);
       const localRootDirectory = await this.listLocalDirectory(installResult.installPath, '');
@@ -510,7 +573,9 @@ export class SkillDetailPanel {
   }
 
   private async createSkillDetailPayload(skill: Skill): Promise<SkillDetailPayload & { installDate?: string }> {
-    const fetchedSkill = await skillsApiService.fetchDetail(skill.id) ?? skill;
+    // The caller already has the skill (from search results or the local install), so no
+    // marketplace lookup here: each one would use a unit of the shared daily search allowance.
+    const fetchedSkill = skill;
     const installedSkill = getStorageService().getInstalledSkill(this.currentToolName, skill.id);
     const localAuthor = installedSkill?.localPath
       ? this.readLocalSkillAuthor(installedSkill.localPath)
@@ -519,35 +584,18 @@ export class SkillDetailPanel {
       ...fetchedSkill,
       author: localAuthor || fetchedSkill.author || skill.author
     };
-    const repoContext = gitHubContentService.parseGitHubUrl(detailSkill.githubUrl);
-    const repoMetadata = await gitHubContentService.getRepoMetadata(repoContext);
-    const resolvedContext: GitHubRepoContext = {
-      ...repoContext,
-      branch: repoContext.branch === 'HEAD' ? repoMetadata.defaultBranch : repoContext.branch
-    };
-    const initialPath = resolvedContext.skillPath || '';
-
-    let initialDirectory;
-    let initialPreview;
-
-    if (initialPath) {
-      try {
-        initialDirectory = await gitHubContentService.listDirectory(resolvedContext, initialPath);
-      } catch {
-        const parentPath = initialPath.includes('/') ? initialPath.slice(0, initialPath.lastIndexOf('/')) : '';
-
-        try {
-          initialPreview = await gitHubContentService.getFilePreview(resolvedContext, initialPath);
-        } catch {
-          initialPreview = undefined;
-        }
-
-        initialDirectory = await gitHubContentService.listDirectory(resolvedContext, parentPath);
-      }
-    } else {
-      initialDirectory = await gitHubContentService.listDirectory(resolvedContext, '');
-    }
-
+    // An installed skill opens from its local copy with no GitHub calls: the Repository tab loads
+    // when first opened and the repository stats arrive in the background. A skill that is not
+    // installed needs GitHub for its SKILL.md and files. Either way GitHub failures never stop
+    // the panel from opening; they are reported in repoError.
+    const hasLocalCopy = !!installedSkill?.localPath && fs.existsSync(installedSkill.localPath);
+    const repo = hasLocalCopy
+      ? this.localRepositoryPlaceholder(detailSkill, installedSkill?.sourceBranch, installedSkill?.sourcePath)
+      : await this.loadRepositoryData(detailSkill);
+    const resolvedContext = repo.context;
+    const repoMetadata = repo.metadata;
+    const initialDirectory = repo.initialDirectory;
+    const initialPreview = repo.initialPreview;
     const rootDirectory = initialDirectory;
     const skillEmoji = getSkillEmoji(detailSkill.id);
 
@@ -578,7 +626,7 @@ export class SkillDetailPanel {
       skillMarkdown = await this.readLocalSkillMarkdown(installedSkill.localPath);
     }
 
-    if (!skillMarkdown) {
+    if (!skillMarkdown && repo.loaded && !repo.error) {
       try {
         const skillMarkdownPath = resolvedContext.skillPath
           ? `${resolvedContext.skillPath}/SKILL.md`
@@ -602,8 +650,108 @@ export class SkillDetailPanel {
       localInitialDirectory: localRootDirectory,
       skillEmoji,
       skillMarkdown,
-      installDate
+      installDate,
+      repoError: repo.error,
+      repoLoaded: repo.loaded
     };
+  }
+
+  /**
+   * Repository context for an installed skill, built without any network call: from the GitHub URL
+   * plus the branch and path recorded at install time. Nothing is loaded yet (loaded: false).
+   */
+  private localRepositoryPlaceholder(skill: Skill, sourceBranch?: string, sourcePath?: string): RepositoryData {
+    let context: GitHubRepoContext = { owner: '', repo: '', branch: '', skillPath: '', sourceUrl: skill.githubUrl || '' };
+    try {
+      if (skill.githubUrl) {
+        context = gitHubContentService.parseGitHubUrl(skill.githubUrl);
+      }
+    } catch {
+      // Invalid or non-GitHub URL: the Repository tab will report it when opened.
+    }
+
+    context = {
+      ...context,
+      branch: sourceBranch || context.branch,
+      skillPath: sourcePath || context.skillPath
+    };
+
+    return {
+      loaded: false,
+      context,
+      metadata: {
+        fullName: context.owner ? `${context.owner}/${context.repo}` : '',
+        description: '',
+        defaultBranch: '',
+        stargazersCount: 0,
+        forksCount: 0,
+        openIssuesCount: 0,
+        updatedAt: '',
+        htmlUrl: skill.githubUrl || ''
+      },
+      initialDirectory: { context, currentPath: context.skillPath || '', entries: [] }
+    };
+  }
+
+  /**
+   * Repository metadata and the first directory listing. Never throws: on failure it returns
+   * placeholders built from the skill's GitHub URL plus the error message.
+   */
+  private async loadRepositoryData(skill: Skill): Promise<RepositoryData> {
+    let context: GitHubRepoContext = {
+      owner: '',
+      repo: '',
+      branch: '',
+      skillPath: '',
+      sourceUrl: skill.githubUrl || ''
+    };
+    let metadata: GitHubRepoMetadata = {
+      fullName: '',
+      description: '',
+      defaultBranch: '',
+      stargazersCount: 0,
+      forksCount: 0,
+      openIssuesCount: 0,
+      updatedAt: '',
+      htmlUrl: skill.githubUrl || ''
+    };
+    const emptyDirectory = (): GitHubDirectoryResult => ({ context, currentPath: context.skillPath || '', entries: [] });
+
+    try {
+      if (!skill.githubUrl) {
+        throw new Error('This skill has no GitHub URL.');
+      }
+
+      context = gitHubContentService.parseGitHubUrl(skill.githubUrl);
+      metadata = await gitHubContentService.getRepoMetadata(context);
+      context = {
+        ...context,
+        branch: context.branch === 'HEAD' ? metadata.defaultBranch : context.branch
+      };
+
+      const initialPath = context.skillPath || '';
+      if (!initialPath) {
+        return { loaded: true, context, metadata, initialDirectory: await gitHubContentService.listDirectory(context, '') };
+      }
+
+      try {
+        return { loaded: true, context, metadata, initialDirectory: await gitHubContentService.listDirectory(context, initialPath) };
+      } catch (directoryError) {
+        // The URL may point at a file rather than a folder: show its parent folder and preview the file.
+        try {
+          const initialPreview = await gitHubContentService.getFilePreview(context, initialPath);
+          const parentPath = initialPath.includes('/') ? initialPath.slice(0, initialPath.lastIndexOf('/')) : '';
+          return { loaded: true, context, metadata, initialPreview, initialDirectory: await gitHubContentService.listDirectory(context, parentPath) };
+        } catch {
+          throw directoryError;
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const where = context.owner ? `${context.owner}/${context.repo}${context.skillPath ? `/${context.skillPath}` : ''}` : skill.githubUrl || skill.id;
+      logToOutput(`[SkillDetail] GitHub data unavailable for ${where}: ${message.replace(/\.$/, '')}. Showing local data only.`);
+      return { loaded: true, context, metadata, initialDirectory: emptyDirectory(), error: message };
+    }
   }
 
   private readLocalSkillAuthor(localPath: string): string | undefined {
@@ -845,63 +993,46 @@ export class SkillDetailPanel {
   }
 
   private getHtmlContent(detailPayload: SkillDetailPayload & { installDate?: string }, isInstalled: boolean): string {
-    const styleUri = this.panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(this.extensionUri, 'media', 'extension', 'skillDetailPanel.css')
+    const webview = this.panel.webview;
+    const styleUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.extensionUri, 'media', 'extension', 'skilldetailpanel.css')
     );
-    const scriptUri = this.panel.webview.asWebviewUri(
-      vscode.Uri.joinPath(this.extensionUri, 'media', 'extension', 'skillDetailPanel.js')
+    const scriptUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.extensionUri, 'media', 'extension', 'skilldetailpanel.js')
     );
-    const nonce = this.getNonce();
+    const assets = getAssetUris(webview, this.extensionUri);
+    const nonce = getNonce();
     const installedSkill = getStorageService().getInstalledSkill(this.currentToolName, detailPayload.skill.id);
-    const initialState = JSON.stringify({
+    const initialState = serializeForScript({
       detail: detailPayload,
       isInstalled,
       installedLocalPath: installedSkill?.localPath || '',
+      installedVersion: installedSkill?.version || '',
       installedLocalRootPath: installedSkill?.localPath ? path.dirname(installedSkill.localPath) : '',
       currentToolDisplayName: this.currentToolDisplayName,
-      installDate: detailPayload.installDate || null
-    }).replace(/</g, '\u003c');
+      installDate: detailPayload.installDate || null,
+      markdownItUri: assets.markdownItModule.toString()
+    });
 
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="${getCsp(webview, nonce)}">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Skill: ${this.escapeHtml(detailPayload.skill.name)}</title>
+  <title>Skill: ${escapeHtml(detailPayload.skill.name)}</title>
   <link rel="stylesheet" href="${styleUri}">
-  <script type="module">
-    import 'https://esm.sh/@vscode-elements/elements';
-  </script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.50.0/min/vs/loader.min.js"></script>
+  <script type="module" nonce="${nonce}" src="${assets.elementsScript}"></script>
 </head>
 <body>
   <div id="app" class="detail-root">
     <div id="loadingIndicator" class="loading hidden"><span class="spinner"></span> Loading...</div>
     <div id="errorMessage" class="error-message hidden"></div>
     <div id="detailContainer"></div>
-    <div id="monacoEditor" style="display: none; width: 100%; height: 600px;"></div>
   </div>
   <script nonce="${nonce}">window.__SKILL_DETAIL_INITIAL_STATE__ = ${initialState};</script>
   <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;
-  }
-
-  private getNonce(): string {
-    let text = '';
-    const possible = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-    for (let index = 0; index < 32; index += 1) {
-      text += possible.charAt(Math.floor(Math.random() * possible.length));
-    }
-    return text;
-  }
-
-  private escapeHtml(text: string): string {
-    return text
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
   }
 }

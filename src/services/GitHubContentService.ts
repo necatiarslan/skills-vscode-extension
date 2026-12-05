@@ -1,6 +1,6 @@
-import * as https from 'https';
 import { URL } from 'url';
 import { logToOutput } from '../common/UI';
+import { githubGetJson } from './GitHubClient';
 import {
   GitHubDirectoryResult,
   GitHubFilePreview,
@@ -34,7 +34,6 @@ type GitHubFilePayload = {
 };
 
 export class GitHubContentService {
-  private static readonly API_BASE = 'https://api.github.com';
   private static readonly CACHE_TTL_MS = 2 * 60 * 1000;
   private static readonly MAX_PREVIEW_BYTES = 100_000;
 
@@ -51,7 +50,8 @@ export class GitHubContentService {
       throw new Error('Invalid GitHub URL');
     }
 
-    if (!parsedUrl.hostname.includes('github.com')) {
+    const hostname = parsedUrl.hostname.toLowerCase();
+    if (parsedUrl.protocol !== 'https:' || (hostname !== 'github.com' && hostname !== 'www.github.com')) {
       throw new Error('Only github.com URLs are supported');
     }
 
@@ -245,57 +245,12 @@ export class GitHubContentService {
   }
 
   private async makeJsonRequest(endpoint: string): Promise<unknown> {
-    const raw = await this.makeRequest(endpoint);
-    return JSON.parse(raw) as unknown;
-  }
-
-  private makeRequest(endpoint: string): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const requestUrl = `${GitHubContentService.API_BASE}${endpoint}`;
-      const request = https.request(
-        requestUrl,
-        {
-          method: 'GET',
-          headers: {
-            'User-Agent': 'Skills-VSCode-Extension/1.0',
-            'Accept': 'application/vnd.github+json'
-          }
-        },
-        (response) => {
-          let data = '';
-
-          response.on('data', (chunk) => {
-            data += chunk;
-          });
-
-          response.on('end', () => {
-            if (response.statusCode && response.statusCode >= 200 && response.statusCode < 300) {
-              resolve(data);
-              return;
-            }
-
-            if (response.statusCode === 403) {
-              reject(new Error('GitHub API rate limit reached. Try again later.'));
-              return;
-            }
-
-            if (response.statusCode === 404) {
-              reject(new Error('GitHub repository or path not found.'));
-              return;
-            }
-
-            reject(new Error(`GitHub API error: ${response.statusCode ?? 'unknown'}`));
-          });
-        }
-      );
-
-      request.on('error', (error) => {
-        logToOutput(`[GitHub] Request failed: ${error.message}`);
-        reject(error);
-      });
-
-      request.end();
-    });
+    try {
+      return await githubGetJson(endpoint);
+    } catch (error) {
+      logToOutput(`[GitHub] Request failed for ${endpoint}: ${error instanceof Error ? error.message : String(error)}`);
+      throw error;
+    }
   }
 
   private getCached<T>(cache: Map<string, CacheItem<T>>, key: string): T | null {

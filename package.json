@@ -2,7 +2,7 @@
   "name": "ai-agent-skills",
   "displayName": "AI Agent Skills",
   "description": "Discover and Install AI Agent Skills to enhance your AI agents' capabilities. Browse the Skills Marketplace, inspect skill details, and manage your installed skills directly from the sidebar.",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "publisher": "NecatiARSLAN",
   "repository": {
     "type": "git",
@@ -47,6 +47,12 @@
         "command": "Skills.BugAndNewFeatureRequest",
         "title": "Bug and New Feature Request",
         "icon": "$(bug)"
+      },
+      {
+        "command": "Skills.SignInToGitHub",
+        "title": "Sign in to GitHub",
+        "category": "AI Agent Skills",
+        "icon": "$(github)"
       }
     ],
     "menus": {
@@ -73,6 +79,11 @@
         },
         {
           "command": "Skills.BugAndNewFeatureRequest",
+          "when": "view == SkillsView",
+          "group": "other_1"
+        },
+        {
+          "command": "Skills.SignInToGitHub",
           "when": "view == SkillsView",
           "group": "other_1"
         }
@@ -105,11 +116,13 @@
     ]
   },
   "scripts": {
-    "vscode:prepublish": "npm run compile",
-    "compile": "tsc -p ./",
-    "watch": "tsc -watch -p ./",
-    "pretest": "npm run compile && npm run lint",
-    "lint": "eslint \"src/**/*.ts\""
+    "vscode:prepublish": "npm run clean && npm run compile",
+    "compile": "node ./node_modules/typescript7/bin/tsc -p ./",
+    "watch": "node ./node_modules/typescript7/bin/tsc -watch -p ./",
+    "pretest": "npm run lint",
+    "lint": "eslint \"src/**/*.ts\"",
+    "test": "npm run compile && node --test out/test/",
+    "clean": "node -e \"require('fs').rmSync('out',{recursive:true,force:true})\""
   },
   "devDependencies": {
     "@types/node": "^26.6.5",
@@ -117,7 +130,8 @@
     "@typescript-eslint/eslint-plugin": "^8.74.0",
     "@typescript-eslint/parser": "^8.74.0",
     "eslint": "^10.16.0",
-    "typescript": "^7.0.2"
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "typescript7": "npm:typescript@^7.0.2"
   },
   "dependencies": {
     "@vscode-elements/elements": "^2.5.1",

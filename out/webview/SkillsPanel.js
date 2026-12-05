@@ -42,6 +42,7 @@ const UI_1 = require("../common/UI");
 const services_1 = require("../services");
 const SkillsStorageService_1 = require("../services/SkillsStorageService");
 const services_2 = require("../services");
+const WebviewAssets_1 = require("./WebviewAssets");
 const SkillDetailUnManagedPanel_1 = require("./SkillDetailUnManagedPanel");
 const SkillDetailPanel_1 = require("./SkillDetailPanel");
 /**
@@ -70,7 +71,7 @@ class SkillsPanel {
         webviewView.webview.options = {
             enableScripts: true,
             enableForms: true,
-            localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'media', 'extension')]
+            localResourceRoots: (0, WebviewAssets_1.getLocalResourceRoots)(this.extensionUri)
         };
         webviewView.webview.html = this.getHtmlContent(webviewView.webview);
         webviewView.webview.onDidReceiveMessage((message) => this.handleWebviewMessage(message), null, this.disposables);
@@ -268,29 +269,31 @@ class SkillsPanel {
             if (!skillId) {
                 throw new Error('Skill id is required.');
             }
+            // Installed skills open from local data (skill.json and GitHub): no marketplace search needed.
+            const installedGroups = this.collectInstalledGroups();
+            const localSkill = [...installedGroups.installedGlobal, ...installedGroups.installedWorkspace]
+                .find((installed) => installed.skillId === skillId);
+            if (localSkill) {
+                if (localSkill.kind === 'managed' && localSkill.githubUrl) {
+                    (0, UI_1.logToOutput)(`[Webview] Opening installed skill ${skillId} from local data`);
+                    await this.handleOpenSkillDetails({
+                        id: localSkill.skillId,
+                        name: localSkill.name,
+                        author: localSkill.author,
+                        description: localSkill.description || 'Managed skill',
+                        githubUrl: localSkill.githubUrl,
+                        skillUrl: '',
+                        stars: 0,
+                        updatedAt: ''
+                    });
+                }
+                else {
+                    await this.handleOpenUnmanagedSkillDetails(localSkill);
+                }
+                return;
+            }
             const skill = await services_1.skillsApiService.fetchDetail(skillId);
             if (!skill) {
-                const installedGroups = this.collectInstalledGroups();
-                const localSkill = [...installedGroups.installedGlobal, ...installedGroups.installedWorkspace]
-                    .find((installed) => installed.skillId === skillId);
-                if (localSkill) {
-                    if (localSkill.kind === 'managed') {
-                        await this.handleOpenSkillDetails({
-                            id: localSkill.skillId,
-                            name: localSkill.name,
-                            author: localSkill.author,
-                            description: localSkill.description || 'Managed skill',
-                            githubUrl: localSkill.githubUrl || '',
-                            skillUrl: '',
-                            stars: 0,
-                            updatedAt: ''
-                        });
-                    }
-                    else {
-                        await this.handleOpenUnmanagedSkillDetails(localSkill);
-                    }
-                    return;
-                }
                 throw new Error('Skill detail was not found in the marketplace or local installations.');
             }
             await this.handleOpenSkillDetails(skill);
@@ -364,7 +367,7 @@ class SkillsPanel {
             const installResult = await services_2.toolInstallService.installSkill(this.currentToolName, skillId, skillName, githubUrl);
             // Update storage
             const storage = (0, SkillsStorageService_1.getStorageService)();
-            await storage.addInstalled(this.currentToolName, skillId, skillName, 'unknown', '1.0.0', installResult);
+            await storage.addInstalled(this.currentToolName, skillId, skillName, 'unknown', installResult.version, installResult);
             this.postMessage({
                 type: 'installResult',
                 skillId,
@@ -531,6 +534,7 @@ class SkillsPanel {
             if (!url) {
                 throw new Error('URL is required.');
             }
+            (0, UI_1.logToOutput)(`[External] Opening in browser: ${url}`);
             await vscode.env.openExternal(vscode.Uri.parse(url));
             this.postMessage({
                 type: 'openExternalResult',
@@ -873,15 +877,12 @@ class SkillsPanel {
     async updateManagedSkill(skill, source, workspaceRoots) {
         const storage = (0, SkillsStorageService_1.getStorageService)();
         const scope = this.getScopeForPath(skill.localPath, workspaceRoots);
-        await services_2.toolInstallService.uninstallSkill(this.currentToolName, source.skillId, skill.localPath);
-        const installed = storage.getInstalledSkill(this.currentToolName, source.skillId);
-        if (installed?.skillId) {
-            await storage.removeInstalled(this.currentToolName, installed.skillId);
-        }
+        // The install replaces the existing folder only after the new download completes,
+        // so there is no separate uninstall step that could lose the skill on failure.
         const installResult = scope === 'workspace'
             ? await services_2.toolInstallService.installSkillToDirectory(this.currentToolName, source.skillId, source.skillName, source.githubUrl, path.dirname(skill.localPath))
             : await services_2.toolInstallService.installSkill(this.currentToolName, source.skillId, source.skillName, source.githubUrl);
-        await storage.addInstalled(this.currentToolName, source.skillId, source.skillName, 'unknown', '1.0.0', installResult);
+        await storage.addInstalled(this.currentToolName, source.skillId, source.skillName, 'unknown', installResult.version, installResult);
     }
     getWorkspaceRoots() {
         return (vscode.workspace.workspaceFolders || []).map((folder) => folder.uri.fsPath);
@@ -950,23 +951,20 @@ class SkillsPanel {
      * Get the HTML content for the webview
      */
     getHtmlContent(webview) {
-        const skillspanelCss = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'extension', 'skillsPanel.css'));
-        const skillspanelJs = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'extension', 'skillsPanel.js'));
+        const skillspanelCss = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'extension', 'skillspanel.css'));
+        const skillspanelJs = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'extension', 'skillspanel.js'));
+        const assets = (0, WebviewAssets_1.getAssetUris)(webview, this.extensionUri);
+        const nonce = (0, WebviewAssets_1.getNonce)();
         return `<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="${(0, WebviewAssets_1.getCsp)(webview, nonce)}">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>AI Agent Skills Marketplace</title>
     <link rel="stylesheet" href="${skillspanelCss}">
-    <link
-      rel="stylesheet"
-      href="https://cdn.jsdelivr.net/npm/@vscode/codicons@0.0.36/dist/codicon.css"
-      id="vscode-codicon-stylesheet"
-    >
-    <script type="module">
-      import 'https://esm.sh/@vscode-elements/elements';
-    </script>
+    <link rel="stylesheet" href="${assets.codiconCss}" id="vscode-codicon-stylesheet">
+    <script type="module" nonce="${nonce}" src="${assets.elementsScript}"></script>
 </head>
 <body>
   <div id="app">
@@ -1004,7 +1002,7 @@ class SkillsPanel {
       </div>
     </div>
   </div>
-    <script src="${skillspanelJs}"></script>
+    <script nonce="${nonce}" src="${skillspanelJs}"></script>
 </body>
 </html>`;
     }

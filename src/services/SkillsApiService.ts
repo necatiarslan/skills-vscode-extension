@@ -1,5 +1,5 @@
-import * as https from 'https';
-import * as url from 'url';
+import { buildSkillLookupQuery, isSameSkill, SkillLookupHint } from '../common/SkillLookup';
+import { httpGet } from './HttpClient';
 import { logToOutput } from '../common/UI';
 import { Skill, SkillsApiResponse, CachedSearchResult, CachedSkillDetail } from './types';
 
@@ -14,7 +14,6 @@ export class SkillsApiService {
 
   private searchCache: Map<string, CachedSearchResult> = new Map();
   private detailCache: Map<string, CachedSkillDetail> = new Map();
-  private detailEndpointAvailable: boolean = true;
 
   /**
    * Search for skills by query string
@@ -55,73 +54,49 @@ export class SkillsApiService {
   }
 
   /**
-   * Fetch detailed information for a specific skill
+   * Find one skill in the marketplace.
+   *
+   * SkillsMP has no "get skill by id" endpoint (GET /skills/{id} returns 404 ENDPOINT_NOT_FOUND), and
+   * searching for an id returns nothing. So this searches by the skill's folder name, narrowed to its
+   * GitHub owner, and matches the result exactly. Results, including "not found", are cached so a skill
+   * costs at most one search of the shared daily allowance. With no name or GitHub URL to search by,
+   * it returns null without calling the API.
    */
-  public async fetchDetail(skillId: string): Promise<Skill | null> {
-    // Check cache first
-    if (this.detailCache.has(skillId)) {
-      const cached = this.detailCache.get(skillId)!;
-      if (Date.now() - cached.timestamp < SkillsApiService.CACHE_TTL_MS) {
-        logToOutput(`[Cache HIT] detail: ${skillId}`);
-        return cached.skill;
-      }
+  public async fetchDetail(skillId: string, hint: SkillLookupHint = {}): Promise<Skill | null> {
+    const cached = this.detailCache.get(skillId);
+    if (cached && Date.now() - cached.timestamp < SkillsApiService.CACHE_TTL_MS) {
+      logToOutput(`[Cache HIT] detail: ${skillId}${cached.skill ? '' : ' (not found)'}`);
+      return cached.skill;
+    }
+
+    const lookup = buildSkillLookupQuery(hint);
+    if (!lookup) {
+      logToOutput(`[API] Skipping marketplace lookup for ${skillId}: no name or GitHub URL to search by`);
+      return null;
     }
 
     try {
-      if (!this.detailEndpointAvailable) {
-        return this.fetchDetailViaSearch(skillId);
+      const params = new URLSearchParams({ page: '1', limit: '50', sortBy: 'stars' });
+      if (lookup.q) {
+        params.set('q', lookup.q);
+      }
+      if (lookup.creator) {
+        params.set('creator', lookup.creator);
       }
 
-      logToOutput(`[API] Fetching skill detail: ${skillId}`);
-      const response = await this.makeRequest(`/skills/${encodeURIComponent(skillId)}`);
-      const parsed = JSON.parse(response) as unknown;
-      const skill = this.extractSkillFromDetailResponse(parsed);
+      logToOutput(`[API] Looking up skill ${skillId} (q="${lookup.q}"${lookup.creator ? `, creator=${lookup.creator}` : ''})`);
+      const response = await this.makeRequest(`/skills/search?${params.toString()}`);
+      const skills = this.extractSkillsFromSearchResponse(JSON.parse(response) as unknown);
+      const match = skills.find((candidate) => isSameSkill(candidate, skillId, hint)) || null;
 
-      if (!skill) {
-        return this.fetchDetailViaSearch(skillId);
-      }
-
-      // Cache the result
-      this.detailCache.set(skillId, { skill, timestamp: Date.now() });
-
-      return skill;
+      logToOutput(match
+        ? `[API] Found ${skillId} in the marketplace`
+        : `[API] ${skillId} not found in ${skills.length} search results`);
+      this.detailCache.set(skillId, { skill: match, timestamp: Date.now() });
+      return match;
     } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-
-      // The API may not expose /skills/{id}. If so, fallback to search for exact id.
-      if (errorMsg.includes('ENDPOINT_NOT_FOUND') || errorMsg.includes('/api/v1/skills/')) {
-        this.detailEndpointAvailable = false;
-        logToOutput('[API] Skill detail endpoint is unavailable. Using search fallback for detail fetches.');
-        return this.fetchDetailViaSearch(skillId);
-      }
-
-      logToOutput(`[ERROR] Fetch detail failed: ${errorMsg}`);
-      return this.fetchDetailViaSearch(skillId);
-    }
-  }
-
-  private async fetchDetailViaSearch(skillId: string): Promise<Skill | null> {
-    try {
-      logToOutput(`[API] Fetching skill detail via search fallback: ${skillId}`);
-      const response = await this.makeRequest(
-        `/skills/search?q=${encodeURIComponent(skillId)}&page=1&limit=50&sortBy=stars`
-      );
-      const parsed = JSON.parse(response) as unknown;
-      const skills = this.extractSkillsFromSearchResponse(parsed);
-
-      const exactMatch = skills.find((skill) =>
-        skill.id === skillId ||
-        skill.skillUrl?.endsWith(`/skills/${skillId}`)
-      ) || null;
-
-      if (exactMatch) {
-        this.detailCache.set(skillId, { skill: exactMatch, timestamp: Date.now() });
-      }
-
-      return exactMatch;
-    } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      logToOutput(`[ERROR] Fetch detail fallback failed: ${errorMsg}`);
+      // Not cached: a transient failure (rate limit, network) should not hide the skill for 5 minutes.
+      logToOutput(`[ERROR] Skill lookup failed for ${skillId}: ${error instanceof Error ? error.message : String(error)}`);
       return null;
     }
   }
@@ -138,60 +113,37 @@ export class SkillsApiService {
   /**
    * Make HTTPS request to API
    */
-  private makeRequest(endpoint: string): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const requestUrl = `${SkillsApiService.API_BASE}${endpoint}`;
-      const parsedUrl = url.parse(requestUrl);
+  private async makeRequest(endpoint: string): Promise<string> {
+    const response = await httpGet(`${SkillsApiService.API_BASE}${endpoint}`, {
+      headers: {
+        'Authorization': `Bearer ${SkillsApiService.API_KEY}`,
+        'Content-Type': 'application/json'
+      },
+      label: 'SkillsMP'
+    });
+    const data = response.body.toString('utf8');
 
-      const options = {
-        hostname: parsedUrl.hostname,
-        path: parsedUrl.path,
-        method: 'GET',
-        headers: {
-          'Authorization': `Bearer ${SkillsApiService.API_KEY}`,
-          'Content-Type': 'application/json',
-          'User-Agent': 'Skills-VSCode-Extension/1.0'
-        }
+    if (response.statusCode === 200) {
+      return data;
+    }
+
+    let endpointMessage = '';
+    try {
+      const parsed = JSON.parse(data) as {
+        error?: {
+          code?: string;
+          message?: string;
+        };
       };
 
-      const req = https.request(options, (res) => {
-        let data = '';
+      if (parsed.error?.code || parsed.error?.message) {
+        endpointMessage = ` (${parsed.error.code || 'UNKNOWN'}: ${parsed.error.message || 'No message'})`;
+      }
+    } catch {
+      // Keep default status-only error when body is not JSON.
+    }
 
-        res.on('data', (chunk) => {
-          data += chunk;
-        });
-
-        res.on('end', () => {
-          if (res.statusCode === 200) {
-            resolve(data);
-          } else {
-            let endpointMessage = '';
-            try {
-              const parsed = JSON.parse(data) as {
-                error?: {
-                  code?: string;
-                  message?: string;
-                };
-              };
-
-              if (parsed.error?.code || parsed.error?.message) {
-                endpointMessage = ` (${parsed.error.code || 'UNKNOWN'}: ${parsed.error.message || 'No message'})`;
-              }
-            } catch {
-              // Keep default status-only error when body is not JSON.
-            }
-
-            reject(new Error(`API Error: ${res.statusCode} ${res.statusMessage}${endpointMessage}`));
-          }
-        });
-      });
-
-      req.on('error', (error) => {
-        reject(error);
-      });
-
-      req.end();
-    });
+    throw new Error(`API Error: ${response.statusCode} ${response.statusMessage}${endpointMessage}`);
   }
 
   /**
@@ -223,21 +175,6 @@ export class SkillsApiService {
     }
 
     throw new Error('Unexpected search response shape from API');
-  }
-
-  /**
-   * Normalize detail response payloads from API.
-   */
-  private extractSkillFromDetailResponse(payload: unknown): Skill | null {
-    if (this.isRecord(payload) && this.isRecord(payload.data) && this.isRecord(payload.data.skill)) {
-      return this.normalizeSkill(payload.data.skill);
-    }
-
-    if (this.isRecord(payload) && this.isRecord(payload.data)) {
-      return this.normalizeSkill(payload.data);
-    }
-
-    return this.normalizeSkill(payload);
   }
 
   /**

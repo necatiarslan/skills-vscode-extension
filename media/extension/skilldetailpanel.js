@@ -9,6 +9,8 @@ let currentPreview = detail ? (detail.initialPreview || null) : null;
 let localDirectory = detail ? (detail.localInitialDirectory || detail.localRootDirectory || null) : null;
 let localPreview = detail ? (detail.localInitialPreview || null) : null;
 let activeTab = detail && detail.skillMarkdown ? 'skill' : 'details';
+// 'idle' when the panel opened from local data: the Repository tab is fetched from GitHub on first open.
+let repoState = detail && detail.repoLoaded === false ? 'idle' : 'loaded';
 
 let markdownIt = null;
 
@@ -18,7 +20,7 @@ const detailContainer = document.getElementById('detailContainer');
 
 function initialize() {
   // Import and initialize markdown-it
-  import('https://esm.sh/markdown-it@14.1.0').then((module) => {
+  import(initialState.markdownItUri).then((module) => {
     const MarkdownIt = module.default;
     markdownIt = new MarkdownIt({
       html: false,
@@ -134,10 +136,46 @@ function handleDetailContainerChange(event) {
   const selectedIndex = Number(tabs.selectedIndex);
   const tabOrder = getTabOrder();
   activeTab = tabOrder[selectedIndex] || tabOrder[0] || 'details';
+
+  if (activeTab === 'repository') {
+    ensureRepositoryLoaded();
+  }
+}
+
+function ensureRepositoryLoaded() {
+  if (repoState !== 'idle') {
+    return false;
+  }
+
+  repoState = 'loading';
+  render();
+  vscode.postMessage({ type: 'loadRepository' });
+  return true;
 }
 
 function handleExtensionMessage(message) {
   switch (message.type) {
+    case 'repoMetadata':
+      if (message.metadata) {
+        detail.repoMetadata = message.metadata;
+        render();
+      }
+      break;
+    case 'repository':
+      repoState = 'loaded';
+      if (message.context) {
+        detail.repoContext = message.context;
+      }
+      // Keep stats from the background fetch when this load could not get them.
+      if (message.metadata && (message.metadata.fullName || !detail.repoMetadata.fullName)) {
+        detail.repoMetadata = message.metadata;
+      }
+      currentDirectory = message.directory || null;
+      currentPreview = message.preview || null;
+      detail.repoError = message.error || undefined;
+      activeTab = 'repository';
+      render();
+      break;
     case 'repoDirectory':
       setLoading(false);
       if (message.error || !message.directory) {
@@ -223,9 +261,10 @@ function handleExtensionMessage(message) {
           localDirectory = message.localRootDirectory;
           localPreview = null;
         }
-        // Reset repository browser state
+        // Reset repository browser state; it reloads when the Repository tab is next opened.
         currentDirectory = null;
         currentPreview = null;
+        repoState = 'idle';
         // Switch to local files tab to show updated files
         activeTab = 'local';
         showSuccess(`${message.skillId} updated`);
@@ -309,6 +348,8 @@ function render() {
           `}
       </div>
 
+      ${renderRepoNotice()}
+
       <vscode-divider role="separator"></vscode-divider>
 
       <vscode-tabs id="detailTabs" class="detail-tabs-shell" panel selected-index="${selectedTabIndex}">
@@ -346,6 +387,17 @@ function render() {
       </vscode-tabs>
     </section>
   `;
+}
+
+function renderRepoNotice() {
+  if (!detail.repoError) {
+    return '';
+  }
+
+  const fallback = isInstalled
+    ? 'Showing what is available from the installed copy.'
+    : 'Repository details and files are unavailable.';
+  return `<div class="repo-notice" role="status">Could not load this skill from GitHub: ${escapeHtml(detail.repoError)} ${fallback}</div>`;
 }
 
 function getTabOrder() {
@@ -404,7 +456,7 @@ function renderDetailOverview() {
     <section class="detail-section">
       <h2>Details</h2>
       ${renderMetaRow('Identifier', skill.id)}
-      ${renderMetaRow('Version', '1.0.0')}
+      ${renderMetaRow('Version', isInstalled && initialState.installedVersion && initialState.installedVersion !== '1.0.0' ? initialState.installedVersion : 'Unknown')}
       ${renderMetaRow('Last Updated', relativeTime(repoMetadata.updatedAt || skill.updatedAt))}
     </section>
 
@@ -421,7 +473,7 @@ function renderDetailOverview() {
       <h2>Github</h2>
       ${renderMetaRow('Repository', repositoryLink, true)}
       ${renderMetaRow('Skill Path', detail.repoContext.skillPath || 'Repository root')}
-      ${renderMetaRow('Branch', detail.repoContext.branch)}
+      ${renderMetaRow('Branch', detail.repoContext.branch || 'Unknown')}
     </section>
 
     <section class="detail-section">
@@ -436,6 +488,10 @@ function renderDetailOverview() {
 }
 
 function renderFilesPanel() {
+  if (repoState !== 'loaded') {
+    return '<section class="files-panel"><div class="files-empty"><span class="spinner"></span> Loading repository files from GitHub...</div></section>';
+  }
+
   const entries = currentDirectory ? currentDirectory.entries : [];
 
   return `
@@ -449,7 +505,9 @@ function renderFilesPanel() {
       </div>
       <div class="files-layout">
         <div class="files-browser">
-          ${entries.length > 0 ? entries.map((entry) => renderRepoEntry(entry)).join('') : '<div class="files-empty">No files found.</div>'}
+          ${entries.length > 0
+            ? entries.map((entry) => renderRepoEntry(entry)).join('')
+            : `<div class="files-empty">${detail.repoError ? `Repository unavailable: ${escapeHtml(detail.repoError)}` : 'No files found.'}</div>`}
         </div>
         <div class="preview-panel">
           ${renderPreviewPanel()}
@@ -649,7 +707,10 @@ function renderMetaRow(label, value, isHtml) {
 }
 
 function reloadCurrentDirectory() {
-  if (!currentDirectory) {
+  // After a failed load (or no listing yet), retry the whole repository load.
+  if (detail.repoError || !currentDirectory) {
+    repoState = 'idle';
+    ensureRepositoryLoaded();
     return;
   }
 

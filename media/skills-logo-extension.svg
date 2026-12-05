@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#C026D3"/>
+      <stop offset="0.55" stop-color="#7C3AED"/>
+      <stop offset="1" stop-color="#06B6D4"/>
+    </linearGradient>
+    <linearGradient id="spark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FDE68A"/>
+      <stop offset="1" stop-color="#F59E0B"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#1E1B4B" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <!-- Background tile -->
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#bg)"/>
+
+  <!-- Back card -->
+  <g transform="rotate(-10 236 270)" filter="url(#shadow)">
+    <rect x="128" y="118" width="216" height="280" rx="28" fill="#FFFFFF" opacity="0.45"/>
+  </g>
+
+  <!-- Front card: a SKILL.md page -->
+  <g filter="url(#shadow)">
+    <path d="M168 104 H312 L376 168 V392 A28 28 0 0 1 348 420 H168 A28 28 0 0 1 140 392 V132 A28 28 0 0 1 168 104 Z" fill="#FFFFFF"/>
+    <path d="M312 104 V144 A24 24 0 0 0 336 168 H376 Z" fill="#E9D5FF"/>
+    <!-- Heading and text lines -->
+    <rect x="176" y="176" width="112" height="22" rx="11" fill="#7C3AED"/>
+    <rect x="176" y="224" width="164" height="16" rx="8" fill="#C4B5FD"/>
+    <rect x="176" y="258" width="136" height="16" rx="8" fill="#C4B5FD"/>
+    <rect x="176" y="292" width="150" height="16" rx="8" fill="#C4B5FD"/>
+    <rect x="176" y="326" width="96" height="16" rx="8" fill="#C4B5FD"/>
+  </g>
+
+  <!-- AI sparkle -->
+  <g filter="url(#shadow)">
+    <path d="M376 268 C384 326 398 340 456 348 C398 356 384 370 376 428 C368 370 354 356 296 348 C354 340 368 326 376 268 Z" fill="url(#spark)" stroke="#FFFFFF" stroke-width="10" stroke-linejoin="round"/>
+  </g>
+  <path d="M438 196 C441 218 446 223 468 226 C446 229 441 234 438 256 C435 234 430 229 408 226 C430 223 435 218 438 196 Z" fill="#FFFFFF"/>
+</svg>

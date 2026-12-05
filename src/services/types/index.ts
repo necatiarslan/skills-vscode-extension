@@ -40,7 +40,8 @@ export interface CachedSearchResult {
  * Cached skill detail with timestamp
  */
 export interface CachedSkillDetail {
-  skill: Skill;
+  /** null records a lookup that found nothing, so it is not repeated. */
+  skill: Skill | null;
   timestamp: number;
 }
 
@@ -75,6 +76,8 @@ export interface InstallResult {
   canonicalPath: string;
   installPath: string;
   installMethod: InstallMethod;
+  /** Short SHA of the latest commit touching the skill folder, or 'unknown'. */
+  version: string;
   source: InstallSourceInfo;
 }
 
@@ -199,4 +202,8 @@ export interface SkillDetailPayload {
   localInitialPreview?: LocalFilePreview;
   skillEmoji: string;
   skillMarkdown?: string;
+  /** Why GitHub data could not be loaded (moved/deleted repo, rate limit); the page then shows local data. */
+  repoError?: string;
+  /** False when the panel opened from local data and the Repository tab loads on first open. */
+  repoLoaded?: boolean;
 }

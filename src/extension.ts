@@ -2,6 +2,8 @@ import * as vscode from 'vscode';
 import * as ui from './common/UI';
 import { Session } from './common/Session';
 import { initializeStorageService } from './services/SkillsStorageService';
+import { registerGitHubAuthListener, signInToGitHub } from './services/GitHubClient';
+import { setHttpLogger } from './services/HttpClient';
 import { SkillsPanel } from './webview/SkillsPanel';
 
 const DAILY_UPDATE_CHECK_KEY = 'skills.lastDailyUpdateCheckDate';
@@ -14,6 +16,9 @@ export function activate(context: vscode.ExtensionContext): void {
     ui.logToOutput('Activating AI Agent Skills...');
 
     try {
+        // Log every outbound request (GitHub, SkillsMP) to the AI-Skills-Log output channel.
+        setHttpLogger((message) => ui.logToOutput(message));
+
         const session = new Session(context); // Initialize session management
         ui.logToOutput('[Activation] Session initialized');
         
@@ -32,7 +37,17 @@ export function activate(context: vscode.ExtensionContext): void {
         );
         ui.logToOutput('[Activation] Skills webview provider registered');
 
+        registerGitHubAuthListener(context);
         void runDailyUpdateCheckIfNeeded(context);
+
+        context.subscriptions.push(
+            vscode.commands.registerCommand('Skills.SignInToGitHub', async () => {
+                if (await signInToGitHub()) {
+                    ui.showInfoMessage('Signed in to GitHub. Skill downloads now use your account\'s rate limit.');
+                }
+            })
+        );
+        ui.logToOutput('[Activation] Command registered: Skills.SignInToGitHub');
 
         context.subscriptions.push(
             vscode.commands.registerCommand('Skills.Refresh', () => {
@@ -43,6 +58,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
         context.subscriptions.push(
             vscode.commands.registerCommand('Skills.Donate', () => {
+                ui.logToOutput('[External] Opening in browser: https://github.com/sponsors/necatiarslan');
                 vscode.env.openExternal(vscode.Uri.parse('https://github.com/sponsors/necatiarslan'));
             })
         );
@@ -64,6 +80,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
         context.subscriptions.push(
             vscode.commands.registerCommand('Skills.BugAndNewFeatureRequest', () => {
+                ui.logToOutput('[External] Opening in browser: https://github.com/necatiarslan/skills-vscode-extension/issues');
                 vscode.env.openExternal(vscode.Uri.parse('https://github.com/necatiarslan/skills-vscode-extension/issues'));
             })
         );

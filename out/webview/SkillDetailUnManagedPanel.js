@@ -41,6 +41,7 @@ const UI_1 = require("../common/UI");
 const SkillEmoji_1 = require("../common/SkillEmoji");
 const services_1 = require("../services");
 const SkillsPanel_1 = require("./SkillsPanel");
+const WebviewAssets_1 = require("./WebviewAssets");
 class SkillDetailUnManagedPanel {
     static currentPanel;
     panel;
@@ -72,7 +73,7 @@ class SkillDetailUnManagedPanel {
             enableScripts: true,
             enableForms: true,
             retainContextWhenHidden: true,
-            localResourceRoots: [vscode.Uri.joinPath(extensionUri, 'media', 'extension')]
+            localResourceRoots: (0, WebviewAssets_1.getLocalResourceRoots)(extensionUri)
         });
         SkillDetailUnManagedPanel.currentPanel = new SkillDetailUnManagedPanel(panel, extensionUri, skill, currentToolName, currentToolDisplayName);
         await SkillDetailUnManagedPanel.currentPanel.render();
@@ -178,6 +179,7 @@ class SkillDetailUnManagedPanel {
             if (!url) {
                 throw new Error('Source URL is not available.');
             }
+            (0, UI_1.logToOutput)(`[External] Opening in browser: ${url}`);
             await vscode.env.openExternal(vscode.Uri.parse(url));
             this.postMessage({ type: 'externalOpenResult', success: true, error: null });
         }
@@ -405,28 +407,29 @@ class SkillDetailUnManagedPanel {
         this.panel.webview.postMessage(message);
     }
     getHtmlContent(detailPayload) {
-        const styleUri = this.panel.webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'extension', 'skillDetailUnManagedPanel.css'));
-        const scriptUri = this.panel.webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'extension', 'skillDetailUnManagedPanel.js'));
-        const nonce = this.getNonce();
-        const initialState = JSON.stringify({
+        const webview = this.panel.webview;
+        const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'extension', 'skillDetailUnManagedPanel.css'));
+        const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'media', 'extension', 'skilldetailunmanagedpanel.js'));
+        const assets = (0, WebviewAssets_1.getAssetUris)(webview, this.extensionUri);
+        const nonce = (0, WebviewAssets_1.getNonce)();
+        const initialState = (0, WebviewAssets_1.serializeForScript)({
             detail: detailPayload,
             installedLocalPath: detailPayload.skill.localPath,
             installedLocalRootPath: path.dirname(detailPayload.skill.localPath),
             folderExists: detailPayload.folderExists,
             currentToolDisplayName: this.currentToolDisplayName,
-            installDate: detailPayload.installDate || null
-        }).replace(/</g, '\u003c');
+            installDate: detailPayload.installDate || null,
+            markdownItUri: assets.markdownItModule.toString()
+        });
         return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="${(0, WebviewAssets_1.getCsp)(webview, nonce)}">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Unmanaged Skill: ${this.escapeHtml(detailPayload.skill.name)}</title>
+  <title>Unmanaged Skill: ${(0, WebviewAssets_1.escapeHtml)(detailPayload.skill.name)}</title>
   <link rel="stylesheet" href="${styleUri}">
-  <script type="module">
-    import 'https://esm.sh/@vscode-elements/elements';
-  </script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.50.0/min/vs/loader.min.js"></script>
+  <script type="module" nonce="${nonce}" src="${assets.elementsScript}"></script>
 </head>
 <body>
   <div id="app" class="detail-root">
@@ -438,22 +441,6 @@ class SkillDetailUnManagedPanel {
   <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;
-    }
-    getNonce() {
-        let text = '';
-        const possible = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-        for (let index = 0; index < 32; index += 1) {
-            text += possible.charAt(Math.floor(Math.random() * possible.length));
-        }
-        return text;
-    }
-    escapeHtml(text) {
-        return text
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#039;');
     }
 }
 exports.SkillDetailUnManagedPanel = SkillDetailUnManagedPanel;

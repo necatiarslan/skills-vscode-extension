@@ -1,44 +1,10 @@
 "use strict";
-var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
-    if (k2 === undefined) k2 = k;
-    var desc = Object.getOwnPropertyDescriptor(m, k);
-    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
-      desc = { enumerable: true, get: function() { return m[k]; } };
-    }
-    Object.defineProperty(o, k2, desc);
-}) : (function(o, m, k, k2) {
-    if (k2 === undefined) k2 = k;
-    o[k2] = m[k];
-}));
-var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
-    Object.defineProperty(o, "default", { enumerable: true, value: v });
-}) : function(o, v) {
-    o["default"] = v;
-});
-var __importStar = (this && this.__importStar) || (function () {
-    var ownKeys = function(o) {
-        ownKeys = Object.getOwnPropertyNames || function (o) {
-            var ar = [];
-            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
-            return ar;
-        };
-        return ownKeys(o);
-    };
-    return function (mod) {
-        if (mod && mod.__esModule) return mod;
-        var result = {};
-        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
-        __setModuleDefault(result, mod);
-        return result;
-    };
-})();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.gitHubContentService = exports.GitHubContentService = void 0;
-const https = __importStar(require("https"));
 const url_1 = require("url");
 const UI_1 = require("../common/UI");
+const GitHubClient_1 = require("./GitHubClient");
 class GitHubContentService {
-    static API_BASE = 'https://api.github.com';
     static CACHE_TTL_MS = 2 * 60 * 1000;
     static MAX_PREVIEW_BYTES = 100_000;
     metadataCache = new Map();
@@ -52,7 +18,8 @@ class GitHubContentService {
         catch {
             throw new Error('Invalid GitHub URL');
         }
-        if (!parsedUrl.hostname.includes('github.com')) {
+        const hostname = parsedUrl.hostname.toLowerCase();
+        if (parsedUrl.protocol !== 'https:' || (hostname !== 'github.com' && hostname !== 'www.github.com')) {
             throw new Error('Only github.com URLs are supported');
         }
         const parts = parsedUrl.pathname.split('/').filter((part) => part.length > 0);
@@ -213,45 +180,13 @@ class GitHubContentService {
         };
     }
     async makeJsonRequest(endpoint) {
-        const raw = await this.makeRequest(endpoint);
-        return JSON.parse(raw);
-    }
-    makeRequest(endpoint) {
-        return new Promise((resolve, reject) => {
-            const requestUrl = `${GitHubContentService.API_BASE}${endpoint}`;
-            const request = https.request(requestUrl, {
-                method: 'GET',
-                headers: {
-                    'User-Agent': 'Skills-VSCode-Extension/1.0',
-                    'Accept': 'application/vnd.github+json'
-                }
-            }, (response) => {
-                let data = '';
-                response.on('data', (chunk) => {
-                    data += chunk;
-                });
-                response.on('end', () => {
-                    if (response.statusCode && response.statusCode >= 200 && response.statusCode < 300) {
-                        resolve(data);
-                        return;
-                    }
-                    if (response.statusCode === 403) {
-                        reject(new Error('GitHub API rate limit reached. Try again later.'));
-                        return;
-                    }
-                    if (response.statusCode === 404) {
-                        reject(new Error('GitHub repository or path not found.'));
-                        return;
-                    }
-                    reject(new Error(`GitHub API error: ${response.statusCode ?? 'unknown'}`));
-                });
-            });
-            request.on('error', (error) => {
-                (0, UI_1.logToOutput)(`[GitHub] Request failed: ${error.message}`);
-                reject(error);
-            });
-            request.end();
-        });
+        try {
+            return await (0, GitHubClient_1.githubGetJson)(endpoint);
+        }
+        catch (error) {
+            (0, UI_1.logToOutput)(`[GitHub] Request failed for ${endpoint}: ${error instanceof Error ? error.message : String(error)}`);
+            throw error;
+        }
     }
     getCached(cache, key) {
         const cached = cache.get(key);

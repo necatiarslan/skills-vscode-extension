@@ -39,6 +39,8 @@ const vscode = __importStar(require("vscode"));
 const ui = __importStar(require("./common/UI"));
 const Session_1 = require("./common/Session");
 const SkillsStorageService_1 = require("./services/SkillsStorageService");
+const GitHubClient_1 = require("./services/GitHubClient");
+const HttpClient_1 = require("./services/HttpClient");
 const SkillsPanel_1 = require("./webview/SkillsPanel");
 const DAILY_UPDATE_CHECK_KEY = 'skills.lastDailyUpdateCheckDate';
 /**
@@ -48,6 +50,8 @@ const DAILY_UPDATE_CHECK_KEY = 'skills.lastDailyUpdateCheckDate';
 function activate(context) {
     ui.logToOutput('Activating AI Agent Skills...');
     try {
+        // Log every outbound request (GitHub, SkillsMP) to the AI-Skills-Log output channel.
+        (0, HttpClient_1.setHttpLogger)((message) => ui.logToOutput(message));
         const session = new Session_1.Session(context); // Initialize session management
         ui.logToOutput('[Activation] Session initialized');
         // Initialize marketplace services
@@ -57,12 +61,20 @@ function activate(context) {
         const skillsViewProvider = new SkillsPanel_1.SkillsPanel(context.extensionUri);
         context.subscriptions.push(vscode.window.registerWebviewViewProvider(SkillsPanel_1.SkillsPanel.viewType, skillsViewProvider, { webviewOptions: { retainContextWhenHidden: true } }));
         ui.logToOutput('[Activation] Skills webview provider registered');
+        (0, GitHubClient_1.registerGitHubAuthListener)(context);
         void runDailyUpdateCheckIfNeeded(context);
+        context.subscriptions.push(vscode.commands.registerCommand('Skills.SignInToGitHub', async () => {
+            if (await (0, GitHubClient_1.signInToGitHub)()) {
+                ui.showInfoMessage('Signed in to GitHub. Skill downloads now use your account\'s rate limit.');
+            }
+        }));
+        ui.logToOutput('[Activation] Command registered: Skills.SignInToGitHub');
         context.subscriptions.push(vscode.commands.registerCommand('Skills.Refresh', () => {
             SkillsPanel_1.SkillsPanel.Current?.refreshInstalledSkills();
         }));
         ui.logToOutput('[Activation] Command registered: Skills.Refresh');
         context.subscriptions.push(vscode.commands.registerCommand('Skills.Donate', () => {
+            ui.logToOutput('[External] Opening in browser: https://github.com/sponsors/necatiarslan');
             vscode.env.openExternal(vscode.Uri.parse('https://github.com/sponsors/necatiarslan'));
         }));
         ui.logToOutput('[Activation] Command registered: Skills.Donate');
@@ -75,6 +87,7 @@ function activate(context) {
         }));
         ui.logToOutput('[Activation] Command registered: Skills.CheckForUpdates');
         context.subscriptions.push(vscode.commands.registerCommand('Skills.BugAndNewFeatureRequest', () => {
+            ui.logToOutput('[External] Opening in browser: https://github.com/necatiarslan/skills-vscode-extension/issues');
             vscode.env.openExternal(vscode.Uri.parse('https://github.com/necatiarslan/skills-vscode-extension/issues'));
         }));
         ui.logToOutput('[Activation] Command registered: Skills.BugAndNewFeatureRequest');

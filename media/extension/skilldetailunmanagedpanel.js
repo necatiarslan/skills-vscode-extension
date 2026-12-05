@@ -15,7 +15,7 @@ const errorMessage = document.getElementById('errorMessage');
 const detailContainer = document.getElementById('detailContainer');
 
 function initialize() {
-  import('https://esm.sh/markdown-it@14.1.0').then((module) => {
+  import(initialState.markdownItUri).then((module) => {
     const MarkdownIt = module.default;
     markdownIt = new MarkdownIt({
       html: false,
